@@ -274,7 +274,7 @@ private struct ProControls: View {
             Toggle("HDR video", isOn: $model.hdr)
                 .font(.subheadline)
         }
-        Toggle("Low light boost", isOn: $model.lowLight)
+        Toggle("Low light boost (may lower fps)", isOn: $model.lowLight)
             .font(.subheadline)
 
         VStack(alignment: .leading, spacing: 6) {

@@ -112,7 +112,7 @@ final class CameraModel: NSObject, ObservableObject {
     @Published var bitrateLevel: BitrateLevel = .auto {
         didSet { guard bitrateLevel != oldValue else { return }; save(); updateEncoder(); sendInfo() }
     }
-    @Published var lowLight = true {
+    @Published var lowLight = false {
         didSet { guard lowLight != oldValue else { return }; save(); applyLowLight(); sendInfo() }
     }
     /// The PC asked for the microphone.
@@ -121,6 +121,8 @@ final class CameraModel: NSObject, ObservableObject {
     private var capturedFrames = 0
     private var lastCounts = (captured: 0, encodeIn: 0, encodeOut: 0)
     private var pipeline = ""
+    private var capturedFps = 0
+    private var encodedFps = 0
     @Published private(set) var micDenied = false
     @Published var mirror = false {
         didSet {
@@ -251,7 +253,9 @@ final class CameraModel: NSObject, ObservableObject {
     private var savedBrightness: CGFloat = 0.5
     private var currentVideoOrientation: AVCaptureVideoOrientation = .landscapeRight
     private var mirrorForSession = false
-    private var lowLightForSession = true
+    private var lowLightForSession = false
+    /// The frame rate the camera is locked to (kept even when the session is reconfigured).
+    private var lockedRate = 30
     private var stabilizationForSession = false
     private var liveTimer: Timer?
     private var pinchStartZoom: CGFloat = 1.0
@@ -479,10 +483,9 @@ final class CameraModel: NSObject, ObservableObject {
                 $0.minFrameRate <= Double(rate.rawValue) && Double(rate.rawValue) <= $0.maxFrameRate
             }
             chosenRate = canDo ? rate.rawValue : 30
-            let duration = CMTime(value: 1, timescale: CMTimeScale(chosenRate))
-            device.activeVideoMinFrameDuration = duration
-            device.activeVideoMaxFrameDuration = duration
+            lockedRate = chosenRate
             applyAutoModes(device)
+            lockFrameRate(device)
         } else {
             if session.canSetSessionPreset(quality.preset) {
                 session.sessionPreset = quality.preset
@@ -547,6 +550,18 @@ final class CameraModel: NSObject, ObservableObject {
             self.videoEncoder.requestKeyframe()
             self.sendInfo()
         }
+    }
+
+    /// Fixes the camera at exactly `lockedRate` fps, so it can't slow down in dim light.
+    /// (Must be done after anything that may reset it: auto modes, low light boost, mic changes.)
+    private func lockFrameRate(_ device: AVCaptureDevice) {
+        let rate = Double(lockedRate)
+        guard device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+            $0.minFrameRate <= rate && rate <= $0.maxFrameRate
+        }) else { return }
+        let duration = CMTime(value: 1, timescale: CMTimeScale(lockedRate))
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
     }
 
     private func applyAutoModes(_ device: AVCaptureDevice) {
@@ -681,6 +696,8 @@ final class CameraModel: NSObject, ObservableObject {
             + " → out \(now.encodeOut - lastCounts.encodeOut)/s → sent \(fps)/s"
             + (codec == .jpeg ? "" : " · " + videoEncoder.diagnostics())
             + (session.isRunning ? "" : " · camera session NOT running")
+        capturedFps = now.captured - lastCounts.captured
+        encodedFps = now.encodeOut - lastCounts.encodeOut
         lastCounts = now
         pipeline = line
     }
@@ -692,6 +709,7 @@ final class CameraModel: NSObject, ObservableObject {
             if device.isLowLightBoostSupported {
                 device.automaticallyEnablesLowLightBoostWhenAvailable = on
             }
+            if !on { self.lockFrameRate(device) }
         }
     }
 
@@ -771,6 +789,11 @@ final class CameraModel: NSObject, ObservableObject {
                 }
             }
             self.session.commitConfiguration()
+            // Adding/removing the mic can reset the camera's frame rate: lock it again.
+            if let device = self.videoInput?.device, (try? device.lockForConfiguration()) != nil {
+                self.lockFrameRate(device)
+                device.unlockForConfiguration()
+            }
         }
         sendInfo()
     }
@@ -980,6 +1003,10 @@ final class CameraModel: NSObject, ObservableObject {
             "audio": audioEnabled,
             "micDenied": micDenied,
             "pipeline": pipeline,
+            "cameraFps": capturedFps,
+            "encodedFps": encodedFps,
+            "sentFps": fps,
+            "lowLightActive": videoInput?.device.isLowLightBoostEnabled ?? false,
             "sessionRunning": session.isRunning,
         ]
         if lastWidth > 0 {

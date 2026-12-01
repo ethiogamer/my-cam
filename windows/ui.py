@@ -1033,9 +1033,12 @@ class App:
             getattr(pump, "decoder_name", "—"), getattr(pump, "codec", "—"), cores,
             " · high priority" if self.settings["high_performance"] else ""))
         w, h = pump.size
+        info = dict(getattr(self.link, "info", {}) or {})
         lines = [
             "Incoming   %6.1f Mbit/s" % st.mbps,
             "Output     %dx%d @ %d fps" % (w, h, pump.fps),
+            "Phone      camera %s → encoded %s → sent %s fps" % (
+                info.get("cameraFps", "?"), info.get("encodedFps", "?"), info.get("sentFps", info.get("fps", "?"))),
             "Decode     %6.1f ms" % st.decode_ms,
             "Effects    %6.1f ms" % st.process_ms,
             "Dropped    %6d frames" % st.dropped,
